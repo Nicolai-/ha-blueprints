@@ -2,13 +2,20 @@ blueprint:
   name: Light Lux Sensor
   description: >
     This blueprint will turn on/off the selected lights based on a lux level
-    threshold and delay.
+    threshold and delay. Optionally, the lights are kept on from sunset to
+    sunrise.
 
 
-    **Version:** 1.1.0
+    **Version:** 1.2.0
 
 
     **Changelog:**
+
+    - 1.2.0:
+      - New optional keep-on window from sunset to sunrise, each with an
+        offset. The lights that are off turn on when it starts, they are not
+        turned off for a high lux level during it, and the lux level decides
+        again when it ends.
 
     - 1.1.0:
       - Description uses a block scalar so Markdown renders in the UI.
@@ -134,6 +141,43 @@ blueprint:
           step: 1.0
           unit_of_measurement: milliseconds
           mode: box
+    keep_on_at_night:
+      name: Keep on from sunset to sunrise
+      description: >
+        Keep the lights on from sunset to sunrise (shifted by the offsets
+        below), whatever the lux level, for example when other lamps light up
+        the sensor in the evening. The lights that are off turn on when the
+        window starts. When it ends, the lux level decides again: the lights
+        turn off if it is above the threshold plus the hysteresis.
+      default: false
+      selector:
+        boolean: {}
+    sunset_offset:
+      name: Sunset offset
+      description: >
+        Moves the start of the keep-on window. Select minus (-) to start
+        before sunset, for example minus 00:30:00 starts 30 minutes before
+        sunset, or plus (+) to start after it.
+      default:
+        hours: 0
+        minutes: 0
+        seconds: 0
+      selector:
+        duration:
+          allow_negative: true
+    sunrise_offset:
+      name: Sunrise offset
+      description: >
+        Moves the end of the keep-on window. Select plus (+) to end after
+        sunrise, for example plus 00:30:00 ends 30 minutes after sunrise, or
+        minus (-) to end before it.
+      default:
+        hours: 0
+        minutes: 0
+        seconds: 0
+      selector:
+        duration:
+          allow_negative: true
   source_url: https://github.com/Nicolai-/ha-blueprints/blob/main/light/light-lux-sensor.yaml
 trigger_variables:
   lux_sensor_entity: !input lux_sensor_entity
@@ -146,6 +190,7 @@ variables:
   on_brightness: !input on_brightness
   on_color_temperature: !input on_color_temperature
   light_transition: !input light_transition
+  keep_on_at_night: !input keep_on_at_night
 triggers:
 - alias: Lux level above the threshold plus hysteresis
   trigger: template
@@ -162,31 +207,69 @@ triggers:
     minutes: !input delay_minutes
 - trigger: homeassistant
   event: start
+  id: start
+- alias: Keep-on window starts (sunset plus offset)
+  trigger: sun
+  event: sunset
+  offset: !input sunset_offset
+  id: keep_on_start
+- alias: Keep-on window ends (sunrise plus offset)
+  trigger: sun
+  event: sunrise
+  offset: !input sunrise_offset
+  id: keep_on_end
 actions:
-- alias: Stop when the lux sensor has no numeric value
+- alias: Ignore sunset and sunrise when the keep-on window is not used
   condition: template
-  value_template: "{{ states(lux_sensor_entity) | is_number }}"
+  value_template: "{{ keep_on_at_night or trigger.id not in ['keep_on_start', 'keep_on_end'] }}"
 - variables:
+    # the keep-on window works without the lux sensor, so only the lux branches need a number
+    lux_known: "{{ states(lux_sensor_entity) | is_number }}"
     current_lux_level: "{{ states(lux_sensor_entity) | float(0) }}"
     lights_off: "{{ lights | select('is_state', 'off') | list }}"
     lights_on: "{{ lights | select('is_state', 'on') | list }}"
 - choose:
-  - alias: Turn on the lights that are off when below threshold
+  - alias: Turn on the lights that are off when the keep-on window starts, or Home Assistant starts inside it
     conditions:
-    - "{{ current_lux_level < lux_threshold_level | float }}"
-    - "{{ lights_off | count > 0 }}"
+    - "{{ keep_on_at_night and lights_off | count > 0 }}"
+    - or:
+      # the sun trigger fires exactly at the window start, so it does not need the sun condition
+      - "{{ trigger.id == 'keep_on_start' }}"
+      - and:
+        - "{{ trigger.id == 'start' }}"
+        - &inside_keep_on_window
+          alias: Between sunset and sunrise, with the offsets
+          condition: sun
+          after: sunset
+          after_offset: !input sunset_offset
+          before: sunrise
+          before_offset: !input sunrise_offset
     sequence:
-    - action: light.turn_on
+    - &turn_on_lights_off
+      action: light.turn_on
       target:
         entity_id: "{{ lights_off }}"
       data:
         brightness_pct: "{{ on_brightness }}"
         color_temp_kelvin: "{{ on_color_temperature }}"
         transition: "{{ light_transition / 1000 }}"
-  - alias: Turn off the lights that are on when above threshold plus hysteresis
+  - alias: Turn on the lights that are off when below threshold
     conditions:
-    - "{{ current_lux_level > lux_threshold_level | float + lux_hysteresis | float }}"
+    - "{{ lux_known and current_lux_level < lux_threshold_level | float }}"
+    - "{{ lights_off | count > 0 }}"
+    sequence:
+    - *turn_on_lights_off
+  - alias: Turn off the lights that are on when above threshold plus hysteresis, outside the keep-on window
+    conditions:
+    - "{{ lux_known and current_lux_level > lux_threshold_level | float + lux_hysteresis | float }}"
     - "{{ lights_on | count > 0 }}"
+    - "{{ trigger.id != 'keep_on_start' }}"
+    - or:
+      - "{{ not keep_on_at_night }}"
+      # the sun trigger fires exactly at the window end, so it does not need the sun condition
+      - "{{ trigger.id == 'keep_on_end' }}"
+      - not:
+        - *inside_keep_on_window
     sequence:
     - action: light.turn_off
       target:
