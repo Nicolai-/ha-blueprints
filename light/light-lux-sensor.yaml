@@ -1,9 +1,9 @@
 blueprint:
   name: Light Lux Sensor
   description: >
-    This blueprint will turn on/off the selected lights based on a lux level
-    threshold and delay. Optionally, the lights are kept on from sunset to
-    sunrise.
+    This blueprint will turn on/off the selected lights, and optionally
+    switches such as smart plugs, based on a lux level threshold and delay.
+    Optionally, they are kept on from sunset to sunrise.
 
 
     **Version:** 1.2.0
@@ -16,6 +16,9 @@ blueprint:
         offset. The lights that are off turn on when it starts, they are not
         turned off for a high lux level during it, and the lux level decides
         again when it ends.
+      - New optional "Switches" input for smart plugs and other switches.
+        They are turned on and off with the lights using a plain on/off,
+        as a plug ignores the dimming commands a light group sends.
 
     - 1.1.0:
       - Description uses a block scalar so Markdown renders in the UI.
@@ -106,6 +109,22 @@ blueprint:
             - light
           multiple: true
           reorder: false
+    switches:
+      name: Switches
+      description: >
+        Smart plugs or other switches that are turned on and off with the
+        lights, for example a plug for string lights. They are switched with
+        a plain on/off, because a plug ignores the brightness and transition
+        a light group sends. Remove a plug from a Zigbee group with the
+        lights, or Home Assistant may show the wrong state for it.
+      default: []
+      selector:
+        entity:
+          filter:
+          - domain:
+            - switch
+          multiple: true
+          reorder: false
     on_brightness:
       name: On brightness
       description: Brightness % to force when turning on the light
@@ -187,6 +206,7 @@ variables:
   light: !input light
   # Automations created before 1.1.0 store a single entity id as a string
   lights: "{{ [light] if light is string else light | list }}"
+  switches: !input switches
   on_brightness: !input on_brightness
   on_color_temperature: !input on_color_temperature
   light_transition: !input light_transition
@@ -228,10 +248,12 @@ actions:
     current_lux_level: "{{ states(lux_sensor_entity) | float(0) }}"
     lights_off: "{{ lights | select('is_state', 'off') | list }}"
     lights_on: "{{ lights | select('is_state', 'on') | list }}"
+    switches_off: "{{ switches | select('is_state', 'off') | list }}"
+    switches_on: "{{ switches | select('is_state', 'on') | list }}"
 - choose:
-  - alias: Turn on the lights that are off when the keep-on window starts, or Home Assistant starts inside it
+  - alias: Turn on the lights and switches that are off when the keep-on window starts, or Home Assistant starts inside it
     conditions:
-    - "{{ keep_on_at_night and lights_off | count > 0 }}"
+    - "{{ keep_on_at_night and (lights_off + switches_off) | count > 0 }}"
     - or:
       # the sun trigger fires exactly at the window start, so it does not need the sun condition
       - "{{ trigger.id == 'keep_on_start' }}"
@@ -244,25 +266,32 @@ actions:
           after_offset: !input sunset_offset
           before: sunrise
           before_offset: !input sunrise_offset
-    sequence:
-    - &turn_on_lights_off
-      action: light.turn_on
-      target:
-        entity_id: "{{ lights_off }}"
-      data:
-        brightness_pct: "{{ on_brightness }}"
-        color_temp_kelvin: "{{ on_color_temperature }}"
-        transition: "{{ light_transition / 1000 }}"
-  - alias: Turn on the lights that are off when below threshold
+    sequence: &turn_on_lights_and_switches_off
+    - alias: Turn on the lights that are off
+      if: "{{ lights_off | count > 0 }}"
+      then:
+      - action: light.turn_on
+        target:
+          entity_id: "{{ lights_off }}"
+        data:
+          brightness_pct: "{{ on_brightness }}"
+          color_temp_kelvin: "{{ on_color_temperature }}"
+          transition: "{{ light_transition / 1000 }}"
+    - alias: Turn on the switches that are off
+      if: "{{ switches_off | count > 0 }}"
+      then:
+      - action: switch.turn_on
+        target:
+          entity_id: "{{ switches_off }}"
+  - alias: Turn on the lights and switches that are off when below threshold
     conditions:
     - "{{ lux_known and current_lux_level < lux_threshold_level | float }}"
-    - "{{ lights_off | count > 0 }}"
-    sequence:
-    - *turn_on_lights_off
-  - alias: Turn off the lights that are on when above threshold plus hysteresis, outside the keep-on window
+    - "{{ (lights_off + switches_off) | count > 0 }}"
+    sequence: *turn_on_lights_and_switches_off
+  - alias: Turn off the lights and switches that are on when above threshold plus hysteresis, outside the keep-on window
     conditions:
     - "{{ lux_known and current_lux_level > lux_threshold_level | float + lux_hysteresis | float }}"
-    - "{{ lights_on | count > 0 }}"
+    - "{{ (lights_on + switches_on) | count > 0 }}"
     - "{{ trigger.id != 'keep_on_start' }}"
     - or:
       - "{{ not keep_on_at_night }}"
@@ -271,10 +300,19 @@ actions:
       - not:
         - *inside_keep_on_window
     sequence:
-    - action: light.turn_off
-      target:
-        entity_id: "{{ lights_on }}"
-      data:
-        transition: "{{ light_transition / 1000 }}"
+    - alias: Turn off the lights that are on
+      if: "{{ lights_on | count > 0 }}"
+      then:
+      - action: light.turn_off
+        target:
+          entity_id: "{{ lights_on }}"
+        data:
+          transition: "{{ light_transition / 1000 }}"
+    - alias: Turn off the switches that are on
+      if: "{{ switches_on | count > 0 }}"
+      then:
+      - action: switch.turn_off
+        target:
+          entity_id: "{{ switches_on }}"
 mode: single
 max_exceeded: silent
