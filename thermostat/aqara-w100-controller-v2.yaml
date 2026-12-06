@@ -1,0 +1,1029 @@
+blueprint:
+  name: Aqara W100 Thermostat Controller v2
+  description: >
+    Use an Aqara W100 in Zigbee2MQTT thermostat mode as the room thermostat for
+    radiator thermostats. The W100 keeps the room setpoint itself: its
+    plus/minus buttons change the setpoint on the device, and the blueprint
+    sends it to the radiator thermostats. Turning the W100 off turns off the
+    radiator thermostats that support off and sets the others to their lowest
+    temperature (frost protection); back on heat, they follow the W100
+    setpoint again. With two-way sync, a setpoint or off/heat changed directly
+    on a radiator thermostat (app, schedule) is sent back to the W100 and on
+    to the other radiator thermostats.
+
+
+    The blueprint keeps the W100 in thermostat mode, can show an external
+    temperature and humidity sensor on the display, and can manage the
+    Zigbee2MQTT device options (setpoint range and step, allowed modes) and
+    the W100 reporting settings.
+
+
+    Half-degree setpoints need W100 firmware newer than 0.0.0_1641. Showing
+    only the allowed modes on the W100 needs firmware 0.0.0_1643 or newer.
+
+
+    **Version:** 2.0.0
+
+
+    **Changelog:**
+
+    - 2.0.0: Rework for W100 thermostat mode. The W100 climate entity replaces
+      the room setpoint helper and the feedback timer. Adds two-way sync of
+      the setpoint and off/heat, Zigbee2MQTT device options and W100 device
+      settings.
+  domain: automation
+  homeassistant:
+    min_version: "2024.10.0"
+  input:
+    w100_climate_entity:
+      name: (Required) Aqara W100 Thermostat
+      description: >
+        Climate entity of the Aqara W100, paired through Zigbee2MQTT. Pick the
+        W100 itself, not a radiator thermostat. The blueprint finds the other
+        W100 entities from its device.
+      selector:
+        entity:
+          filter:
+            integration: mqtt
+            domain: climate
+          multiple: false
+    radiator_thermostats:
+      name: (Required) Radiator Thermostats
+      description: >
+        Radiator thermostats (climate entities) that follow the W100. Each one
+        gets the W100 setpoint, limited to its own range and rounded to its
+        own step. When the W100 is off, the ones that support off are turned
+        off and the others get their lowest temperature.
+      selector:
+        entity:
+          filter:
+            domain: climate
+          multiple: true
+    two_way_sync:
+      name: Two-way Sync
+      description: >
+        When a radiator thermostat gets a new setpoint, or is turned off or to
+        heat, from somewhere else and keeps it for 15 seconds, send it to the
+        W100 (and from there to the other radiator thermostats). Setpoint
+        changes are only taken while the W100 is on heat. When off, the W100
+        is the only source and overrides other changes at the next refresh.
+      default: true
+      selector:
+        boolean: {}
+    refresh_interval:
+      name: Refresh Interval
+      description: >
+        How often the blueprint checks thermostat mode, settings, external
+        sensor values, setpoints and off/heat, and fixes what differs. The
+        same check also runs when Home Assistant starts and when automations
+        are reloaded.
+      default: /30
+      selector:
+        select:
+          options:
+            - label: Every 5 minutes
+              value: /5
+            - label: Every 10 minutes
+              value: /10
+            - label: Every 15 minutes
+              value: /15
+            - label: Every 30 minutes
+              value: /30
+            - label: Every hour
+              value: '0'
+    external_sensor_section:
+      name: Optional External Sensor
+      icon: mdi:thermometer-lines
+      description: >
+        Show another sensor on the W100 display. Without an external temperature
+        sensor, the W100 shows its own sensor. Only the display changes: the
+        W100 climate entity keeps reporting the W100's own sensor. When the
+        external sensor is unavailable, the W100 keeps showing its last value.
+      input:
+        external_temperature_sensor_entity:
+          name: External Temperature Sensor (optional)
+          description: >
+            Temperature sensor to show on the W100. When set, the W100 display
+            is switched to its external sensor.
+          default: []
+          selector:
+            entity:
+              filter:
+                domain: sensor
+                device_class: temperature
+              multiple: false
+        external_humidity_sensor_entity:
+          name: External Humidity Sensor (optional)
+          description: >
+            Humidity sensor to show on the W100. Only used together with an
+            external temperature sensor.
+          default: []
+          selector:
+            entity:
+              filter:
+                domain: sensor
+                device_class: humidity
+              multiple: false
+    z2m_options_section:
+      name: Advanced - Zigbee2MQTT Device Options
+      icon: mdi:zigbee
+      description: >
+        These are Zigbee2MQTT device options, not Home Assistant entities, so
+        the blueprint publishes them to the Zigbee2MQTT bridge over MQTT. They
+        are sent when Home Assistant starts and whenever automations are
+        reloaded (also when any automation is saved). The options below are
+        sent even when left at their default, except a calibration of 0 and
+        "Leave unchanged". When applied, the fan mode is hidden too.
+      collapsed: true
+      input:
+        apply_z2m_options:
+          name: Apply Zigbee2MQTT Device Options
+          description: >
+            Send the options below to Zigbee2MQTT. When off, the options set in
+            Zigbee2MQTT are left as they are.
+          default: false
+          selector:
+            boolean: {}
+        z2m_base_topic:
+          name: Zigbee2MQTT Base Topic
+          description: MQTT base topic of your Zigbee2MQTT instance.
+          default: zigbee2mqtt
+          selector:
+            text: {}
+        min_setpoint:
+          name: Minimum Setpoint
+          description: Lowest setpoint the W100 allows (min_target_temp).
+          default: 5
+          selector:
+            number:
+              min: -20
+              max: 60
+              step: 0.5
+              mode: box
+              unit_of_measurement: °C
+        max_setpoint:
+          name: Maximum Setpoint
+          description: Highest setpoint the W100 allows (max_target_temp).
+          default: 30
+          selector:
+            number:
+              min: -20
+              max: 60
+              step: 0.5
+              mode: box
+              unit_of_measurement: °C
+        setpoint_step:
+          name: Setpoint Step
+          description: >
+            Setpoint change for each plus/minus press (setpoint_step, 0.1 to
+            1). Needs W100 firmware newer than 0.0.0_1641.
+          default: 0.5
+          selector:
+            number:
+              min: 0.1
+              max: 1
+              step: 0.1
+              mode: slider
+              unit_of_measurement: °C
+        allow_off:
+          name: Allow Off on the W100
+          description: >
+            Offer Off on the W100 next to Heat (system_modes). Without it, the
+            W100 can only heat.
+          default: true
+          selector:
+            boolean: {}
+        thermostat_protocol:
+          name: Thermostat Protocol
+          description: >
+            How Zigbee2MQTT talks to the W100 thermostat (thermostat_protocol).
+            Auto picks it from the firmware.
+          default: keep
+          selector:
+            select:
+              options:
+                - label: Leave unchanged
+                  value: keep
+                - label: Auto
+                  value: auto
+                - label: Legacy (PMTSD, firmware 0.0.0_1641 and older)
+                  value: legacy
+                - label: Home Assistant (newer firmware)
+                  value: ha
+        temperature_calibration:
+          name: Temperature Calibration
+          description: >
+            Offset added to the W100's own temperature sensor
+            (temperature_calibration). 0 leaves the calibration set in
+            Zigbee2MQTT unchanged.
+          default: 0
+          selector:
+            number:
+              min: -10
+              max: 10
+              step: 0.1
+              mode: box
+              unit_of_measurement: °C
+        humidity_calibration:
+          name: Humidity Calibration
+          description: >
+            Offset added to the W100's own humidity sensor
+            (humidity_calibration). 0 leaves the calibration set in
+            Zigbee2MQTT unchanged.
+          default: 0
+          selector:
+            number:
+              min: -20
+              max: 20
+              step: 1
+              mode: box
+              unit_of_measurement: '%'
+    device_settings_section:
+      name: Advanced - W100 Device Settings
+      icon: mdi:tune-variant
+      description: >
+        Settings stored on the W100 itself. "Leave unchanged" (or 0 for the
+        numbers) keeps the value set in Zigbee2MQTT. A setting is only sent
+        when it differs, on Home Assistant start, when automations are
+        reloaded and at a refresh. Reporting settings affect the W100's own
+        temperature and humidity readings.
+      collapsed: true
+      input:
+        auto_hide_middle_line:
+          name: Auto-hide Middle Line
+          description: >
+            Hide the setpoint line on the display after 30 seconds without a
+            button press.
+          default: keep
+          selector:
+            select:
+              options:
+                - label: Leave unchanged
+                  value: keep
+                - label: 'On'
+                  value: 'on'
+                - label: 'Off'
+                  value: 'off'
+        sampling:
+          name: Sampling
+          description: How often the W100 samples temperature and humidity.
+          default: keep
+          selector:
+            select:
+              options:
+                - label: Leave unchanged
+                  value: keep
+                - label: Low
+                  value: low
+                - label: Standard
+                  value: standard
+                - label: High
+                  value: high
+                - label: Custom
+                  value: custom
+        sampling_period:
+          name: Sampling Period
+          description: >
+            Seconds between samples (0.5 to 600), used when Sampling is Custom.
+            0 leaves it unchanged.
+          default: 0
+          selector:
+            number:
+              min: 0
+              max: 600
+              step: 0.5
+              mode: box
+              unit_of_measurement: seconds
+        temp_report_mode:
+          name: Temperature Report Mode
+          description: >
+            When the W100 reports its temperature: on a change (threshold), on
+            a timer (period), or both. "No" stops temperature reports.
+          default: keep
+          selector:
+            select:
+              options:
+                - label: Leave unchanged
+                  value: keep
+                - label: 'No'
+                  value: 'no'
+                - label: Threshold
+                  value: threshold
+                - label: Period
+                  value: period
+                - label: Threshold and period
+                  value: threshold_period
+        temp_period:
+          name: Temperature Report Period
+          description: >
+            Seconds between temperature reports (1 to 600), used when the report
+            mode includes period. 0 leaves it unchanged.
+          default: 0
+          selector:
+            number:
+              min: 0
+              max: 600
+              step: 1
+              mode: box
+              unit_of_measurement: seconds
+        temp_threshold:
+          name: Temperature Report Threshold
+          description: >
+            Temperature change that triggers a report (0.2 to 3; 0.1 is sent as
+            0.2). 0 leaves it unchanged.
+          default: 0
+          selector:
+            number:
+              min: 0
+              max: 3
+              step: 0.1
+              mode: box
+              unit_of_measurement: °C
+        humi_report_mode:
+          name: Humidity Report Mode
+          description: >
+            When the W100 reports its humidity: on a change (threshold), on a
+            timer (period), or both. "No" stops humidity reports.
+          default: keep
+          selector:
+            select:
+              options:
+                - label: Leave unchanged
+                  value: keep
+                - label: 'No'
+                  value: 'no'
+                - label: Threshold
+                  value: threshold
+                - label: Period
+                  value: period
+                - label: Threshold and period
+                  value: threshold_period
+        humi_period:
+          name: Humidity Report Period
+          description: >
+            Seconds between humidity reports (1 to 600), used when the report
+            mode includes period. 0 leaves it unchanged.
+          default: 0
+          selector:
+            number:
+              min: 0
+              max: 600
+              step: 1
+              mode: box
+              unit_of_measurement: seconds
+        humi_threshold:
+          name: Humidity Report Threshold
+          description: >
+            Humidity change that triggers a report (2 to 10; 1 is sent as 2).
+            0 leaves it unchanged.
+          default: 0
+          selector:
+            number:
+              min: 0
+              max: 10
+              step: 1
+              mode: box
+              unit_of_measurement: '%'
+  source_url: https://github.com/Nicolai-/ha-blueprints/blob/main/thermostat/aqara-w100-controller-v2.yaml
+
+trigger_variables:
+  w100_trigger_climate_entity: !input w100_climate_entity
+
+triggers:
+  - trigger: state
+    entity_id: !input w100_climate_entity
+    attribute: temperature
+    id: w100_setpoint
+  - trigger: state
+    entity_id: !input w100_climate_entity
+    to: ~
+    id: w100_hvac_mode
+  # A radiator thermostat change must hold for 15 seconds, so late reports of
+  # commands still on their way don't count as a change made on it
+  - trigger: state
+    entity_id: !input radiator_thermostats
+    attribute: temperature
+    for:
+      seconds: 15
+    id: radiator_setpoint
+  - trigger: state
+    entity_id: !input radiator_thermostats
+    to: ~
+    for:
+      seconds: 15
+    id: radiator_hvac_mode
+  - trigger: template
+    value_template: >-
+      {%- set device = device_id(w100_trigger_climate_entity) -%}
+      {{ device is not none
+         and device_entities(device)
+           | select('match', 'switch\\..*_thermostat_mode$')
+           | select('is_state', 'off')
+           | list | count > 0 }}
+    id: thermostat_mode_off
+  - trigger: state
+    entity_id: !input external_temperature_sensor_entity
+    to: ~
+    id: external_temperature
+  - trigger: state
+    entity_id: !input external_humidity_sensor_entity
+    to: ~
+    id: external_humidity
+  - trigger: homeassistant
+    event: start
+    id: startup
+  - trigger: event
+    event_type: automation_reloaded
+    id: reloaded
+  - trigger: time_pattern
+    minutes: !input refresh_interval
+    id: refresh
+
+# Automation variables are rendered when a trigger fires, before a queued run
+# starts. Everything about the W100 and radiator state is therefore read again
+# in the actions.
+variables:
+  w100_climate_entity: !input w100_climate_entity
+  radiator_thermostats: !input radiator_thermostats
+  two_way_sync: !input two_way_sync
+  external_temperature_sensor_input: !input external_temperature_sensor_entity
+  external_humidity_sensor_input: !input external_humidity_sensor_entity
+  apply_z2m_options: !input apply_z2m_options
+  z2m_base_topic: !input z2m_base_topic
+  min_setpoint: !input min_setpoint
+  max_setpoint: !input max_setpoint
+  setpoint_step: !input setpoint_step
+  allow_off: !input allow_off
+  thermostat_protocol: !input thermostat_protocol
+  temperature_calibration: !input temperature_calibration
+  humidity_calibration: !input humidity_calibration
+  auto_hide_middle_line: !input auto_hide_middle_line
+  sampling: !input sampling
+  sampling_period: !input sampling_period
+  temp_report_mode: !input temp_report_mode
+  temp_period: !input temp_period
+  temp_threshold: !input temp_threshold
+  humi_report_mode: !input humi_report_mode
+  humi_period: !input humi_period
+  humi_threshold: !input humi_threshold
+
+  # An empty optional entity input is []
+  external_temperature_sensor_entity: >-
+    {{ external_temperature_sensor_input if external_temperature_sensor_input is string
+       else external_temperature_sensor_input | first | default('') }}
+  external_humidity_sensor_entity: >-
+    {{ external_humidity_sensor_input if external_humidity_sensor_input is string
+       else external_humidity_sensor_input | first | default('') }}
+
+  # Other W100 entities, found from the climate entity's device
+  w100_device_id: "{{ device_id(w100_climate_entity) | default('', true) }}"
+  w100_entities: "{{ device_entities(w100_device_id) if w100_device_id != '' else [] }}"
+  w100_thermostat_mode_entity: >-
+    {{ w100_entities
+      | select('match', 'switch\\..*_thermostat_mode$')
+      | list | first | default('') }}
+  w100_sensor_select_entity: >-
+    {{ w100_entities
+      | select('match', 'select\\..*_sensor$')
+      | list | first | default('') }}
+  w100_external_temperature_entity: >-
+    {{ w100_entities
+      | select('match', 'number\\..*_external_temperature$')
+      | list | first | default('') }}
+  w100_external_humidity_entity: >-
+    {{ w100_entities
+      | select('match', 'number\\..*_external_humidity$')
+      | list | first | default('') }}
+  # Zigbee2MQTT accepts the IEEE address as device id; it is part of the
+  # device registry identifier (zigbee2mqtt_0x...)
+  w100_ieee_address: >-
+    {%- set ns = namespace(ieee='') -%}
+    {%- for identifier in (device_attr(w100_device_id, 'identifiers') or []) -%}
+      {%- set found = identifier | list | join(' ') | regex_findall('0x[0-9a-fA-F]{16}') -%}
+      {%- if found | count > 0 -%}
+        {%- set ns.ieee = found | first -%}
+      {%- endif -%}
+    {%- endfor -%}
+    {{ ns.ieee }}
+
+  # External sensor values, rounded as the W100 shows them
+  use_external_sensor: "{{ external_temperature_sensor_entity != '' }}"
+  external_temperature_available: "{{ use_external_sensor and states(external_temperature_sensor_entity) | is_number }}"
+  external_temperature_value: "{{ states(external_temperature_sensor_entity) | float(0) | round(1) if use_external_sensor else 0 }}"
+  external_humidity_available: >-
+    {{ use_external_sensor and external_humidity_sensor_entity != ''
+       and states(external_humidity_sensor_entity) | is_number }}
+  external_humidity_value: "{{ states(external_humidity_sensor_entity) | float(0) | round(0) if external_humidity_available else 0 }}"
+
+  # Zigbee2MQTT device options; keep and a calibration of 0 are not sent
+  z2m_options: >-
+    {%- set lowest = [min_setpoint | float, max_setpoint | float] | min -%}
+    {%- set highest = [min_setpoint | float, max_setpoint | float] | max -%}
+    {%- set options = {
+      'min_target_temp': lowest,
+      'max_target_temp': highest,
+      'setpoint_step': setpoint_step | float,
+      'system_modes': ['off', 'heat'] if allow_off else ['heat'],
+      'fan_modes': ['none']
+    } -%}
+    {%- if thermostat_protocol != 'keep' -%}
+      {%- set options = dict(options, thermostat_protocol=thermostat_protocol) -%}
+    {%- endif -%}
+    {%- if temperature_calibration | float(0) != 0 -%}
+      {%- set options = dict(options, temperature_calibration=temperature_calibration | float) -%}
+    {%- endif -%}
+    {%- if humidity_calibration | float(0) != 0 -%}
+      {%- set options = dict(options, humidity_calibration=humidity_calibration | float) -%}
+    {%- endif -%}
+    {{ options }}
+
+  # W100 device settings that differ from the wanted value. keep and 0 mean
+  # leave unchanged; values below the device minimum are raised to it. An
+  # unavailable setting entity is skipped.
+  device_settings_to_apply: >-
+    {%- set wanted = [
+      {'pattern': 'switch\\..*_auto_hide_middle_line$', 'value': auto_hide_middle_line, 'min': 0},
+      {'pattern': 'select\\..*_sampling$', 'value': sampling, 'min': 0},
+      {'pattern': 'number\\..*(?<!_temp)(?<!_humi)_period$', 'value': sampling_period, 'min': 0.5},
+      {'pattern': 'select\\..*_temp_report_mode$', 'value': temp_report_mode, 'min': 0},
+      {'pattern': 'number\\..*_temp_period$', 'value': temp_period, 'min': 1},
+      {'pattern': 'number\\..*_temp_threshold$', 'value': temp_threshold, 'min': 0.2},
+      {'pattern': 'select\\..*_humi_report_mode$', 'value': humi_report_mode, 'min': 0},
+      {'pattern': 'number\\..*_humi_period$', 'value': humi_period, 'min': 1},
+      {'pattern': 'number\\..*_humi_threshold$', 'value': humi_threshold, 'min': 2}
+    ] -%}
+    {%- set ns = namespace(items=[]) -%}
+    {%- for setting in wanted
+        if setting.value | string != 'keep'
+        and not (setting.value is number and setting.value | float == 0) -%}
+      {%- set entity = w100_entities | select('match', setting.pattern) | list | first | default('') -%}
+      {%- if entity != '' and states(entity) not in ['unavailable', 'unknown'] -%}
+        {%- set current = states(entity) -%}
+        {%- if entity.startswith('number.') -%}
+          {%- set value = [setting.value | float, setting.min] | max -%}
+          {%- set differs = not current | is_number or (current | float - value) | abs > 0.001 -%}
+        {%- else -%}
+          {%- set value = setting.value | string -%}
+          {%- set differs = current != value -%}
+        {%- endif -%}
+        {%- if differs -%}
+          {%- set ns.items = ns.items + [{'entity': entity, 'value': value}] -%}
+        {%- endif -%}
+      {%- endif -%}
+    {%- endfor -%}
+    {{ ns.items }}
+
+actions:
+  - variables:
+      thermostat_mode_was_off: "{{ w100_thermostat_mode_entity != '' and is_state(w100_thermostat_mode_entity, 'off') }}"
+
+  - alias: Keep the W100 in thermostat mode
+    if:
+      - condition: trigger
+        id:
+          - thermostat_mode_off
+          - startup
+          - reloaded
+          - refresh
+      - condition: template
+        value_template: "{{ thermostat_mode_was_off }}"
+    then:
+      - action: switch.turn_on
+        continue_on_error: true
+        target:
+          entity_id: "{{ w100_thermostat_mode_entity }}"
+      - wait_template: "{{ is_state(w100_thermostat_mode_entity, 'on') }}"
+        timeout: 30
+        continue_on_timeout: true
+      - alias: Set the W100 from the radiator thermostats, not the other way round
+        if:
+          - condition: template
+            value_template: "{{ is_state(w100_thermostat_mode_entity, 'on') }}"
+        then:
+          # Right after thermostat mode is turned on, the W100 reports the
+          # Zigbee2MQTT defaults (off, 15 °C), which must not reach the radiators
+          - delay:
+              seconds: 10
+          - variables:
+              # First radiator thermostat that is heating above its lowest
+              # temperature (not at frost protection from an earlier off)
+              seed_setpoint: >-
+                {%- set ns = namespace(value=none) -%}
+                {%- for climate in radiator_thermostats
+                    if ns.value is none and is_state(climate, 'heat')
+                    and state_attr(climate, 'temperature') | is_number
+                    and state_attr(climate, 'temperature') | float > state_attr(climate, 'min_temp') | float(-999) -%}
+                  {%- set ns.value = [[state_attr(climate, 'temperature') | float,
+                                       state_attr(w100_climate_entity, 'min_temp') | float(5)] | max,
+                                      state_attr(w100_climate_entity, 'max_temp') | float(30)] | min -%}
+                {%- endfor -%}
+                {{ ns.value }}
+          - if:
+              - condition: template
+                value_template: "{{ seed_setpoint | is_number }}"
+            then:
+              - action: climate.set_hvac_mode
+                continue_on_error: true
+                target:
+                  entity_id: "{{ w100_climate_entity }}"
+                data:
+                  hvac_mode: heat
+              - action: climate.set_temperature
+                continue_on_error: true
+                target:
+                  entity_id: "{{ w100_climate_entity }}"
+                data:
+                  temperature: "{{ seed_setpoint }}"
+          - action: logbook.log
+            data:
+              name: Aqara W100
+              message: >-
+                Turned thermostat mode back on{{ ' and set the W100 to heat at ' ~ seed_setpoint ~ '°C from the radiator thermostats'
+                if seed_setpoint | is_number else '' }}
+              entity_id: "{{ w100_climate_entity }}"
+        else:
+          - action: logbook.log
+            data:
+              name: Aqara W100
+              message: Could not turn thermostat mode on, trying again at the next refresh
+              entity_id: "{{ w100_climate_entity }}"
+
+  - alias: Apply Zigbee2MQTT device options
+    if:
+      - condition: trigger
+        id:
+          - startup
+          - reloaded
+      - condition: template
+        value_template: "{{ apply_z2m_options }}"
+    then:
+      - if:
+          - condition: template
+            value_template: "{{ w100_ieee_address != '' }}"
+        then:
+          - action: mqtt.publish
+            data:
+              topic: "{{ z2m_base_topic | trim }}/bridge/request/device/options"
+              payload: "{{ {'id': w100_ieee_address, 'options': z2m_options} | to_json }}"
+          - action: logbook.log
+            data:
+              name: Aqara W100
+              message: "Sent Zigbee2MQTT device options: {{ z2m_options | to_json }}"
+              entity_id: "{{ w100_climate_entity }}"
+        else:
+          - action: logbook.log
+            data:
+              name: Aqara W100
+              message: Did not send the Zigbee2MQTT device options, no IEEE address found for the W100
+              entity_id: "{{ w100_climate_entity }}"
+
+  - alias: Apply W100 device settings
+    if:
+      - condition: trigger
+        id:
+          - startup
+          - reloaded
+          - refresh
+      - condition: template
+        value_template: "{{ device_settings_to_apply | count > 0 }}"
+    then:
+      - repeat:
+          for_each: "{{ device_settings_to_apply }}"
+          sequence:
+            - variables:
+                device_setting: "{{ repeat.item }}"
+            - choose:
+                - alias: Switch setting
+                  conditions:
+                    - condition: template
+                      value_template: "{{ device_setting.entity.startswith('switch.') }}"
+                  sequence:
+                    - action: "switch.turn_{{ device_setting.value }}"
+                      continue_on_error: true
+                      target:
+                        entity_id: "{{ device_setting.entity }}"
+                - alias: Select setting
+                  conditions:
+                    - condition: template
+                      value_template: "{{ device_setting.entity.startswith('select.') }}"
+                  sequence:
+                    - action: select.select_option
+                      continue_on_error: true
+                      target:
+                        entity_id: "{{ device_setting.entity }}"
+                      data:
+                        option: "{{ device_setting.value }}"
+                - alias: Number setting
+                  conditions:
+                    - condition: template
+                      value_template: "{{ device_setting.entity.startswith('number.') }}"
+                  sequence:
+                    - action: number.set_value
+                      continue_on_error: true
+                      target:
+                        entity_id: "{{ device_setting.entity }}"
+                      data:
+                        value: "{{ device_setting.value }}"
+      - action: logbook.log
+        data:
+          name: Aqara W100
+          message: >-
+            Applied device settings:
+            {% for setting in device_settings_to_apply -%}
+              {{ setting.entity }} = {{ setting.value }}{{ ', ' if not loop.last }}
+            {%- endfor %}
+          entity_id: "{{ w100_climate_entity }}"
+
+  - alias: Select internal or external sensor on the W100 display
+    if:
+      - condition: trigger
+        id:
+          - thermostat_mode_off
+          - startup
+          - reloaded
+          - refresh
+          - external_temperature
+      - condition: template
+        value_template: >-
+          {{ w100_sensor_select_entity != ''
+             and states(w100_sensor_select_entity) not in ['unavailable', 'unknown']
+             and states(w100_sensor_select_entity) != ('external' if use_external_sensor else 'internal') }}
+    then:
+      - action: select.select_option
+        continue_on_error: true
+        target:
+          entity_id: "{{ w100_sensor_select_entity }}"
+        data:
+          option: "{{ 'external' if use_external_sensor else 'internal' }}"
+
+  - alias: Show the external temperature on the W100
+    if:
+      - condition: trigger
+        id:
+          - startup
+          - reloaded
+          - refresh
+          - external_temperature
+      - condition: template
+        value_template: "{{ external_temperature_available and w100_external_temperature_entity != '' }}"
+      # Compared with the sensor's previous value, not with the W100 entity:
+      # Zigbee2MQTT does not report the written value back on that entity.
+      - alias: On a sensor update, only when the value shown on the W100 (one decimal) changes
+        condition: template
+        value_template: >-
+          {{ trigger.id != 'external_temperature'
+             or trigger.from_state is none
+             or not trigger.from_state.state | is_number
+             or trigger.from_state.state | float | round(1) != external_temperature_value | float }}
+    then:
+      - action: number.set_value
+        continue_on_error: true
+        target:
+          entity_id: "{{ w100_external_temperature_entity }}"
+        data:
+          value: "{{ external_temperature_value }}"
+
+  - alias: Show the external humidity on the W100
+    if:
+      - condition: trigger
+        id:
+          - startup
+          - reloaded
+          - refresh
+          - external_humidity
+      - condition: template
+        value_template: "{{ external_humidity_available and w100_external_humidity_entity != '' }}"
+      - alias: On a sensor update, only when the value shown on the W100 (whole percent) changes
+        condition: template
+        value_template: >-
+          {{ trigger.id != 'external_humidity'
+             or trigger.from_state is none
+             or not trigger.from_state.state | is_number
+             or trigger.from_state.state | float | round(0) != external_humidity_value | float }}
+    then:
+      - action: number.set_value
+        continue_on_error: true
+        target:
+          entity_id: "{{ w100_external_humidity_entity }}"
+        data:
+          value: "{{ external_humidity_value }}"
+
+  # Read now, not at trigger time, so a queued run never acts on an old
+  # W100 or radiator thermostat state
+  - variables:
+      w100_hvac_mode: "{{ states(w100_climate_entity) }}"
+      w100_setpoint: "{{ state_attr(w100_climate_entity, 'temperature') }}"
+      w100_min_setpoint: "{{ state_attr(w100_climate_entity, 'min_temp') | float(5) }}"
+      w100_max_setpoint: "{{ state_attr(w100_climate_entity, 'max_temp') | float(30) }}"
+      w100_setpoint_step: "{{ state_attr(w100_climate_entity, 'target_temp_step') | float(0.5) }}"
+      w100_hvac_modes: "{{ state_attr(w100_climate_entity, 'hvac_modes') or [] }}"
+      w100_ready: >-
+        {{ not thermostat_mode_was_off
+           and (w100_hvac_mode == 'off' or (w100_hvac_mode == 'heat' and w100_setpoint | is_number)) }}
+      # What each radiator thermostat should have: the W100 setpoint limited to
+      # its range and rounded to its step, or off / its lowest temperature
+      # while the W100 is off. Unavailable radiator thermostats are left out.
+      radiator_wanted: >-
+        {%- set ns = namespace(items=[]) -%}
+        {%- if w100_ready -%}
+          {%- for climate in radiator_thermostats
+              if states(climate) not in ['unavailable', 'unknown'] -%}
+            {%- set modes = state_attr(climate, 'hvac_modes') or [] -%}
+            {%- set lowest = state_attr(climate, 'min_temp') | float(7) -%}
+            {%- set highest = state_attr(climate, 'max_temp') | float(35) -%}
+            {%- set step = state_attr(climate, 'target_temp_step') | float(0.1) -%}
+            {%- if w100_hvac_mode == 'off' and 'off' in modes -%}
+              {%- set item = {'entity': climate, 'mode': 'off', 'temperature': none, 'step': step} -%}
+            {%- elif w100_hvac_mode == 'off' -%}
+              {%- set item = {'entity': climate, 'mode': '', 'temperature': lowest, 'step': step} -%}
+            {%- else -%}
+              {%- set limited = [[w100_setpoint | float, lowest] | max, highest] | min -%}
+              {%- set rounded = ((limited / step) | round(0) * step) | round(2) -%}
+              {%- set item = {'entity': climate,
+                              'mode': 'heat' if 'heat' in modes else '',
+                              'temperature': [[rounded, lowest] | max, highest] | min,
+                              'step': step} -%}
+            {%- endif -%}
+            {%- set ns.items = ns.items + [item] -%}
+          {%- endfor -%}
+        {%- endif -%}
+        {{ ns.items }}
+
+  - alias: Send the W100 setpoint and off/heat to the radiator thermostats
+    if:
+      - condition: trigger
+        id:
+          - w100_setpoint
+          - w100_hvac_mode
+          - startup
+          - reloaded
+          - refresh
+      - condition: template
+        value_template: "{{ w100_ready }}"
+    then:
+      - variables:
+          # On a W100 change everything is sent, also to radiator thermostats
+          # that look right already: one may still be on its way to an
+          # earlier value. Otherwise only what differs is sent.
+          radiator_commands: >-
+            {%- set ns = namespace(items=[]) -%}
+            {%- for wanted in radiator_wanted -%}
+              {%- set send_mode = wanted.mode != ''
+                    and (trigger.id == 'w100_hvac_mode' or states(wanted.entity) != wanted.mode) -%}
+              {%- set send_temperature = wanted.temperature is not none
+                    and (trigger.id in ['w100_setpoint', 'w100_hvac_mode']
+                         or (state_attr(wanted.entity, 'temperature') | float(-999) - wanted.temperature) | abs
+                            > wanted.step / 2) -%}
+              {%- if send_mode or send_temperature -%}
+                {%- set ns.items = ns.items + [{
+                      'entity': wanted.entity,
+                      'mode': wanted.mode if send_mode else '',
+                      'temperature': wanted.temperature if send_temperature else none}] -%}
+              {%- endif -%}
+            {%- endfor -%}
+            {{ ns.items }}
+      - alias: Only when a radiator thermostat needs a command
+        if:
+          - condition: template
+            value_template: "{{ radiator_commands | count > 0 }}"
+        then:
+          - repeat:
+              for_each: "{{ radiator_commands }}"
+              sequence:
+                - variables:
+                    radiator_command: "{{ repeat.item }}"
+                - if:
+                    - condition: template
+                      value_template: "{{ radiator_command.mode != '' }}"
+                  then:
+                    - action: climate.set_hvac_mode
+                      continue_on_error: true
+                      target:
+                        entity_id: "{{ radiator_command.entity }}"
+                      data:
+                        hvac_mode: "{{ radiator_command.mode }}"
+                - if:
+                    - condition: template
+                      value_template: "{{ radiator_command.temperature is not none }}"
+                  then:
+                    - action: climate.set_temperature
+                      continue_on_error: true
+                      target:
+                        entity_id: "{{ radiator_command.entity }}"
+                      data:
+                        temperature: "{{ radiator_command.temperature }}"
+          - action: logbook.log
+            data:
+              name: Aqara W100
+              message: >-
+                Sent to the radiator thermostats:
+                {% for command in radiator_commands -%}
+                  {{ command.entity }}
+                  {{- ' ' ~ command.mode if command.mode != '' }}
+                  {{- ' ' ~ command.temperature ~ '°C' if command.temperature is not none }}
+                  {{- ', ' if not loop.last }}
+                {%- endfor %}
+              entity_id: "{{ w100_climate_entity }}"
+
+  - alias: Send a setpoint changed on a radiator thermostat back to the W100
+    if:
+      - condition: trigger
+        id: radiator_setpoint
+      - condition: template
+        value_template: "{{ two_way_sync and w100_ready and w100_hvac_mode == 'heat' }}"
+    then:
+      - variables:
+          radiator_wanted_item: >-
+            {{ radiator_wanted | selectattr('entity', 'eq', trigger.entity_id) | list | first | default(none) }}
+          radiator_setpoint: "{{ state_attr(trigger.entity_id, 'temperature') }}"
+          new_w100_setpoint: >-
+            {%- set limited = [[radiator_setpoint | float(0), w100_min_setpoint] | max, w100_max_setpoint] | min -%}
+            {%- set rounded = ((limited / w100_setpoint_step) | round(0) * w100_setpoint_step) | round(1) -%}
+            {{ [[rounded, w100_min_setpoint] | max, w100_max_setpoint] | min }}
+      # A radiator thermostat at the value the W100 would give it is only
+      # following the W100. Anything else held for 15 seconds was changed on it.
+      - alias: Only when the radiator thermostat is not where the W100 puts it
+        condition: template
+        value_template: >-
+          {{ radiator_wanted_item is not none
+             and radiator_wanted_item.temperature is number
+             and radiator_setpoint | is_number
+             and states(trigger.entity_id) not in ['off', 'unavailable', 'unknown']
+             and (radiator_setpoint | float - radiator_wanted_item.temperature) | abs > radiator_wanted_item.step / 2
+             and (new_w100_setpoint | float - w100_setpoint | float) | abs > 0.01 }}
+      - alias: Set the W100 setpoint, retried while the W100 sleeps
+        repeat:
+          sequence:
+            - action: climate.set_temperature
+              continue_on_error: true
+              target:
+                entity_id: "{{ w100_climate_entity }}"
+              data:
+                temperature: "{{ new_w100_setpoint }}"
+            - wait_template: >-
+                {{ (state_attr(w100_climate_entity, 'temperature') | float(-999) - new_w100_setpoint | float) | abs < 0.01 }}
+              timeout: 20
+              continue_on_timeout: true
+          until:
+            - condition: template
+              value_template: >-
+                {{ (state_attr(w100_climate_entity, 'temperature') | float(-999) - new_w100_setpoint | float) | abs < 0.01
+                   or repeat.index >= 3 }}
+      - action: logbook.log
+        data:
+          name: Aqara W100
+          message: >-
+            {% if (state_attr(w100_climate_entity, 'temperature') | float(-999) - new_w100_setpoint | float) | abs < 0.01 %}
+              Took setpoint {{ new_w100_setpoint }}°C from {{ trigger.entity_id }}
+            {% else %}
+              The W100 did not take setpoint {{ new_w100_setpoint }}°C from {{ trigger.entity_id }} after 3 tries
+            {% endif %}
+          entity_id: "{{ w100_climate_entity }}"
+
+  - alias: Send off/heat changed on a radiator thermostat back to the W100
+    if:
+      - condition: trigger
+        id: radiator_hvac_mode
+      - condition: template
+        value_template: "{{ two_way_sync and w100_ready }}"
+      # Only radiator thermostats that support off can say off or heat
+      - alias: Only when the radiator thermostat is in another of off/heat than the W100
+        condition: template
+        value_template: >-
+          {%- set radiator_mode = states(trigger.entity_id) -%}
+          {{ 'off' in (state_attr(trigger.entity_id, 'hvac_modes') or [])
+             and radiator_mode in ['off', 'heat']
+             and radiator_mode != w100_hvac_mode
+             and radiator_mode in w100_hvac_modes }}
+    then:
+      - variables:
+          new_w100_hvac_mode: "{{ states(trigger.entity_id) }}"
+      - alias: Set the W100 to off/heat, retried while the W100 sleeps
+        repeat:
+          sequence:
+            - action: climate.set_hvac_mode
+              continue_on_error: true
+              target:
+                entity_id: "{{ w100_climate_entity }}"
+              data:
+                hvac_mode: "{{ new_w100_hvac_mode }}"
+            - wait_template: "{{ is_state(w100_climate_entity, new_w100_hvac_mode) }}"
+              timeout: 20
+              continue_on_timeout: true
+          until:
+            - condition: template
+              value_template: "{{ is_state(w100_climate_entity, new_w100_hvac_mode) or repeat.index >= 3 }}"
+      - action: logbook.log
+        data:
+          name: Aqara W100
+          message: >-
+            {% if is_state(w100_climate_entity, new_w100_hvac_mode) %}
+              Took {{ new_w100_hvac_mode }} from {{ trigger.entity_id }}
+            {% else %}
+              The W100 did not take {{ new_w100_hvac_mode }} from {{ trigger.entity_id }} after 3 tries
+            {% endif %}
+          entity_id: "{{ w100_climate_entity }}"
+
+mode: queued
+max: 10
+max_exceeded: silent
