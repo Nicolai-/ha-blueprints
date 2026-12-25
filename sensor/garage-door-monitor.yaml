@@ -1,0 +1,284 @@
+blueprint:
+  name: Garage Door Monitor
+  description: >
+    Monitor a garage door sensor.
+
+
+    Sends repeated TTS alerts while the garage door remains open, sends
+    configurable notification actions when the door has been open too long,
+    and sends a recovery notification when the door is closed again.
+
+
+    **Version:** 1.0.0
+
+
+    **Changelog:**
+
+    - 1.0.0: Initial release with door monitoring
+  domain: automation
+  homeassistant:
+    min_version: "2024.10.0"
+  author: Nicolai-
+  input:
+    door_sensor_entity:
+      name: (Required) Garage Door Sensor
+      description: Binary sensor that is on/open when the garage door is open.
+      selector:
+        entity:
+          multiple: false
+          filter:
+            domain: binary_sensor
+            device_class:
+              - garage_door
+              - door
+              - window
+              - opening
+    tts_engine_entity:
+      name: (Required) TTS Engine
+      description: Text-to-speech entity used by the tts.speak action.
+      selector:
+        entity:
+          multiple: false
+          filter:
+            domain: tts
+    speaker_entity:
+      name: (Required) Speaker(s)
+      description: Media players that should announce the TTS warnings.
+      selector:
+        entity:
+          multiple: true
+          filter:
+            domain: media_player
+    door_tts_delay:
+      name: Door TTS Delay
+      description: Minutes the door must remain open before repeated TTS warnings start.
+      default: 15
+      selector:
+        number:
+          min: 0.5
+          max: 240
+          step: 0.5
+          unit_of_measurement: minutes
+          mode: slider
+    door_notification_delay:
+      name: Door Notification Delay
+      description: >
+        Minutes the door must remain open before notification actions run.
+        Keep this equal to or higher than the Door TTS Delay.
+      default: 30
+      selector:
+        number:
+          min: 0.5
+          max: 240
+          step: 0.5
+          unit_of_measurement: minutes
+          mode: slider
+    tts_repeat_interval:
+      name: TTS Repeat Interval
+      description: Seconds between repeated TTS announcements while the alert remains active.
+      default: 300
+      selector:
+        number:
+          min: 5
+          max: 3600
+          step: 5
+          unit_of_measurement: seconds
+          mode: slider
+    tts_volume_level:
+      name: TTS Volume Level
+      description: Speaker volume used for garage door alert messages.
+      default: 70
+      selector:
+        number:
+          min: 1
+          max: 100
+          step: 1
+          unit_of_measurement: "%"
+          mode: slider
+    tts_volume_restore_delay:
+      name: TTS Volume Restore Delay
+      description: Seconds to wait after starting TTS before restoring the previous speaker volume.
+      default: 10
+      selector:
+        number:
+          min: 1
+          max: 120
+          step: 1
+          unit_of_measurement: seconds
+          mode: slider
+    door_tts_message:
+      name: Door TTS Message
+      description: Message spoken while the garage door remains open.
+      default: 'The garage door is still open. Please close it.'
+      selector:
+        text:
+          multiline: false
+          type: text
+    door_recovery_message:
+      name: Door Recovery Message
+      description: Notification message sent after a notified door alert clears.
+      default: 'The garage door is closed again.'
+      selector:
+        text:
+          multiline: false
+          type: text
+    notification_actions:
+      name: Notification Actions
+      description: >
+        Optional actions to run for door notifications. Add a mobile
+        notification, notify.smtp email action, persistent notification, or
+        any other Home Assistant action. Templates can use alert_title,
+        alert_message, alert_cause, and alert_entity.
+      default: []
+      selector:
+        action: {}
+  source_url: https://github.com/Nicolai-/ha-blueprints/blob/main/sensor/garage-door-monitor.yaml
+
+triggers:
+  - trigger: state
+    entity_id: !input door_sensor_entity
+    to: 'on'
+    for:
+      minutes: !input door_tts_delay
+    id: door_tts
+  - trigger: state
+    entity_id: !input door_sensor_entity
+    to: 'on'
+    for:
+      minutes: !input door_notification_delay
+    id: door_notification
+
+variables:
+  door_sensor_entity: !input door_sensor_entity
+  tts_engine_entity: !input tts_engine_entity
+  speaker_entity: !input speaker_entity
+  speakers: "{{ [speaker_entity] if speaker_entity is string else speaker_entity | list }}"
+  door_tts_message: !input door_tts_message
+  door_recovery_message: !input door_recovery_message
+  tts_volume_level: !input tts_volume_level
+  tts_volume_level_normalized: "{{ (tts_volume_level | float(70) / 100) | round(2) }}"
+  notification_actions: !input notification_actions
+  notification_actions_configured: "{{ notification_actions | count > 0 }}"
+
+actions:
+  - choose:
+      - alias: Door has been open long enough to notify
+        conditions:
+          - condition: trigger
+            id: door_notification
+        sequence:
+          - variables:
+              alert_title: 'Garage Door Open'
+              alert_message: 'Door alert: The garage door has been open for too long.'
+              alert_cause: 'door'
+              alert_entity: "{{ door_sensor_entity }}"
+          - action: logbook.log
+            data:
+              name: 'Garage Door Monitor'
+              message: "{{ alert_message }}"
+              entity_id: "{{ alert_entity }}"
+          - choose:
+              - conditions: "{{ notification_actions_configured }}"
+                sequence: !input notification_actions
+          - alias: Wait until the door is no longer open (the door TTS run keeps announcing)
+            wait_template: "{{ not is_state(door_sensor_entity, 'on') }}"
+            timeout:
+              hours: 24
+            continue_on_timeout: false
+          # A sensor that drops out and comes back still open re-arms the
+          # trigger, which starts a new run after the delay. This run then
+          # hands over instead of running alongside it.
+          - alias: If the sensor dropped out, wait for it to report again
+            wait_template: "{{ states(door_sensor_entity) in ['on', 'off'] }}"
+            timeout:
+              hours: 24
+            continue_on_timeout: false
+          - alias: If the door is still open, stop when the new run takes over, unless it closes first
+            wait_template: "{{ is_state(door_sensor_entity, 'off') }}"
+            timeout:
+              minutes: !input door_notification_delay
+            continue_on_timeout: false
+          - variables:
+              alert_title: 'Garage Door Recovered'
+              alert_message: "Door recovered: {{ door_recovery_message }}"
+              alert_cause: 'door'
+              alert_entity: "{{ door_sensor_entity }}"
+          - action: logbook.log
+            data:
+              name: 'Garage Door Monitor'
+              message: "{{ alert_message }}"
+              entity_id: "{{ alert_entity }}"
+          - choose:
+              - conditions: "{{ notification_actions_configured }}"
+                sequence: !input notification_actions
+      - alias: Door has been open long enough for TTS
+        conditions:
+          - condition: trigger
+            id: door_tts
+        sequence:
+          - variables:
+              alert_title: 'Garage Door Open'
+              alert_message: 'The garage door is open.'
+              alert_cause: 'door'
+              alert_entity: "{{ door_sensor_entity }}"
+          - action: logbook.log
+            data:
+              name: 'Garage Door Monitor'
+              message: "{{ alert_message }}"
+              entity_id: "{{ alert_entity }}"
+          - repeat:
+              while:
+                - condition: state
+                  entity_id: !input door_sensor_entity
+                  state: 'on'
+              sequence:
+                - variables:
+                    previous_volumes: >-
+                      {%- set ns = namespace(volumes=[]) -%}
+                      {%- for speaker in speakers -%}
+                        {%- set volume = state_attr(speaker, 'volume_level') -%}
+                        {#- A speaker already at the alert volume is in use by another
+                            announcement, which restores it. Saving that volume here
+                            would leave the speaker at the alert volume. -#}
+                        {%- set restore = volume is number
+                            and (volume - tts_volume_level_normalized) | abs > 0.02 -%}
+                        {%- set ns.volumes = ns.volumes + [volume if restore else none] -%}
+                      {%- endfor -%}
+                      {{ ns.volumes }}
+                - action: media_player.volume_set
+                  target:
+                    entity_id: "{{ speakers }}"
+                  data:
+                    volume_level: "{{ tts_volume_level_normalized }}"
+                - action: tts.speak
+                  target:
+                    entity_id: !input tts_engine_entity
+                  data:
+                    media_player_entity_id: "{{ speakers }}"
+                    message: "{{ door_tts_message }}"
+                    cache: true
+                - alias: Keep the alert volume while the message plays, or until the door is no longer open
+                  wait_template: "{{ not is_state(door_sensor_entity, 'on') }}"
+                  timeout:
+                    seconds: !input tts_volume_restore_delay
+                  continue_on_timeout: true
+                - alias: Restore the previous volume on each speaker
+                  repeat:
+                    for_each: "{{ range(speakers | count) | list }}"
+                    sequence:
+                      - if: "{{ previous_volumes[repeat.item] is number }}"
+                        then:
+                          - action: media_player.volume_set
+                            target:
+                              entity_id: "{{ speakers[repeat.item] }}"
+                            data:
+                              volume_level: "{{ previous_volumes[repeat.item] }}"
+                - alias: Wait for the next announcement, or stop as soon as the door is no longer open
+                  wait_template: "{{ not is_state(door_sensor_entity, 'on') }}"
+                  timeout:
+                    seconds: !input tts_repeat_interval
+                  continue_on_timeout: true
+
+mode: parallel
+max: 10
+max_exceeded: silent
