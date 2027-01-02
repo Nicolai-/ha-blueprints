@@ -6,10 +6,14 @@ blueprint:
     Optionally, they are kept on from sunset to sunrise.
 
 
-    **Version:** 1.2.0
+    **Version:** 1.2.1
 
 
     **Changelog:**
+
+    - 1.2.1:
+      - Light groups are checked lamp by lamp. A group shows as on when only
+        one of its lamps is on, which kept the other lamps from turning on.
 
     - 1.2.0:
       - New optional keep-on window from sunset to sunrise, each with an
@@ -246,8 +250,28 @@ actions:
     # the keep-on window works without the lux sensor, so only the lux branches need a number
     lux_known: "{{ states(lux_sensor_entity) | is_number }}"
     current_lux_level: "{{ states(lux_sensor_entity) | float(0) }}"
-    lights_off: "{{ lights | select('is_state', 'off') | list }}"
-    lights_on: "{{ lights | select('is_state', 'on') | list }}"
+    # a group is on when any of its lamps is on, so the lamps are checked too
+    # Zigbee2MQTT groups list them in group_entities, light groups in entity_id
+    lights_off: >-
+      {%- set ns = namespace(found=[]) -%}
+      {%- for entity in lights -%}
+        {%- set members = state_attr(entity, 'group_entities')
+             or state_attr(entity, 'entity_id') or [] -%}
+        {%- if ([entity] + members | list) | select('is_state', 'off') | list | count > 0 -%}
+          {%- set ns.found = ns.found + [entity] -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{ ns.found }}
+    lights_on: >-
+      {%- set ns = namespace(found=[]) -%}
+      {%- for entity in lights -%}
+        {%- set members = state_attr(entity, 'group_entities')
+             or state_attr(entity, 'entity_id') or [] -%}
+        {%- if ([entity] + members | list) | select('is_state', 'on') | list | count > 0 -%}
+          {%- set ns.found = ns.found + [entity] -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{ ns.found }}
     switches_off: "{{ switches | select('is_state', 'off') | list }}"
     switches_on: "{{ switches | select('is_state', 'on') | list }}"
 - choose:
